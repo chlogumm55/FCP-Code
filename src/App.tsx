@@ -9,6 +9,7 @@ import {
 
 import AIMessageInput from "./components/AIMessageInput";
 import GameStatusChart from "./components/GameStatusChart";
+import { AI_PROVIDER } from "./services/aiService";
 
 import {
   sampleGames,
@@ -1521,7 +1522,7 @@ export default function App() {
           <span className="subtitle">
 
             BJBL Weekend Operations Assistant
-            | Powered by Ollama
+            | Powered by {AI_PROVIDER}
 
           </span>
 
@@ -3055,7 +3056,7 @@ export default function App() {
 
                     <p className="muted-copy">
 
-                      Ollama will analyze the update
+                      {AI_PROVIDER} will analyze the update
                       using the current session's
                       referee availability records.
 

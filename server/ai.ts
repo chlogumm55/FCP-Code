@@ -5,14 +5,6 @@ import type { ParsedUpdate } from "../src/types/ai";
 // OLLAMA CONFIGURATION
 // ==========================================
 
-const OLLAMA_URL =
-  process.env.OLLAMA_URL ||
-  "http://127.0.0.1:11434/api/chat";
-
-const MODEL =
-  process.env.OLLAMA_MODEL ||
-  "llama3.2";
-
 // ==========================================
 // AI SYSTEM INSTRUCTIONS
 // ==========================================
@@ -592,6 +584,8 @@ function checkRequiredInformation(
 export async function parseMessage(
   message: string
 ): Promise<ParsedUpdate> {
+  const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434/api/chat";
+  const MODEL = process.env.OLLAMA_MODEL || "llama3.2";
   const response = await fetch(
     OLLAMA_URL,
     {
@@ -648,29 +642,32 @@ export async function parseMessage(
     result.message.content
   );
 
-  const parsed = validateParsedUpdate(
-    raw,
-    message
-  );
+  return checkRequiredInformation(validateParsedUpdate(raw, message));
+}
 
-  const verified =
-    checkRequiredInformation(parsed);
-
-  // Local prototype debugging.
-  // Avoid logging real personal messages
-  // in a production application.
-
-  console.log("Incoming update:", message);
-
-  console.log(
-    "Raw Ollama response:",
-    parsed
-  );
-
-  console.log(
-    "Validated update:",
-    verified
-  );
-
-  return verified;
+// Hosted provider adapter. The Worker supplies the model invocation.
+export async function parseHostedMessage(
+  message: string,
+  runModel: (input: {
+    messages: { role: "system" | "user"; content: string }[];
+    temperature: number;
+    max_tokens: number;
+    response_format: { type: "json_object" };
+  }) => Promise<unknown>
+): Promise<ParsedUpdate> {
+  const result = await runModel({
+    messages: [
+      { role: "system", content: instructions + "\nRequired JSON schema: " + JSON.stringify(schema) },
+      { role: "user", content: message }
+    ],
+    temperature: 0,
+    max_tokens: 1024,
+    response_format: { type: "json_object" }
+  });
+  if (typeof result !== "object" || result === null || !("response" in result)) {
+    throw new Error("Hosted AI returned an invalid response.");
+  }
+  const content = result.response;
+  const raw: unknown = typeof content === "string" ? JSON.parse(content) : content;
+  return checkRequiredInformation(validateParsedUpdate(raw, message));
 }

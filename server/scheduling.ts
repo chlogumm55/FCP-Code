@@ -1,5 +1,4 @@
 
-import { randomUUID } from "node:crypto";
 
 import type {
   AIRecommendation,
@@ -379,7 +378,7 @@ export function createRecommendation(
   ];
 
   const base: AIRecommendation = {
-    id: randomUUID(),
+    id: crypto.randomUUID(),
 
     gameId: parsed.gameId,
 
