@@ -6,7 +6,8 @@ import {
 } from "react";
 
 import {
-  analyzeSchedulingUpdate
+  analyzeSchedulingUpdate,
+  AI_PROVIDER
 } from "../services/aiService";
 
 import type {
@@ -44,23 +45,35 @@ type Props = {
 const exampleMessages = [
   {
     label: "Referee Call-Out",
-
-    message:
-      "Michael Smith called out for Game 703. " +
-      "We need another referee."
+    message: "Michael Smith called out for Game 703. We need another referee."
   },
   {
     label: "Court Delay",
-
-    message:
-      "Court 5 is running 30 minutes behind."
+    message: "Court 5 is running 30 minutes behind."
   },
   {
     label: "Coach Request",
-
-    message:
-      "We need a more experienced referee " +
-      "for Game 703."
+    message: "Can we get a Level 6 referee for Game 703?"
+  },
+  {
+    label: "Specific Referee",
+    message: "Can we have David Jones referee Game 703?"
+  },
+  {
+    label: "Certification Exception",
+    message: "Assign Rob Young to Game 703 even though he is only Level 4."
+  },
+  {
+    label: "Fairness Concern",
+    message: "We don't want a female referee for Game 703."
+  },
+  {
+    label: "Missing Information",
+    message: "Court 5 is delayed."
+  },
+  {
+    label: "Experience Request",
+    message: "We need a more experienced referee for Game 703."
   }
 ];
 
@@ -526,7 +539,7 @@ export default function AIMessageInput({
             }}
           >
 
-            Ollama is interpreting the
+            {AI_PROVIDER} is interpreting the
             incoming message. The scheduling
             engine will check the relevant
             game, referee, court, and
@@ -619,6 +632,8 @@ export default function AIMessageInput({
           require human approval. The AI
           cannot automatically confirm
           assignments or broadcast messages.
+          Coach preferences cannot override mandatory
+          league requirements.
 
         </p>
 
