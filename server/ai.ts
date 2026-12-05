@@ -1,5 +1,5 @@
 
-import type { ParsedUpdate } from "../src/types/ai";
+import type { ParsedUpdate, CoachRequestDetails, CoachRequestType, CoachFairnessConcern } from "../src/types/ai";
 
 // ==========================================
 // OLLAMA CONFIGURATION
@@ -201,12 +201,39 @@ Output:
 21. Never infer a duration from a game ID, court number, or clock time.
 22. Never describe an uncertain delay as a confirmed duration in the summary.
 
+23. For coach_request, return coachRequest with all fields in the schema. For other types return null (or omit coachRequest). Never treat a requested referee as unavailable merely because they are requested.
+24. Classify certification preferences, specific referee requests, experience preferences, referee changes, court changes, time changes, rule exceptions, or unknown requests. For mixed or unclear requests flag ambiguity.
+25. Extract only explicit requested names, certification levels, destination courts, times and stated reasons. Use null for absent fields. The court field at the top level means the current court, not the requested destination.
+26. supportingText must contain exact excerpts from the original message. Flag personal preference, favoritism, discrimination, certification exceptions, unverified experience, unsupported criteria and ambiguity where applicable. Never infer demographic attributes from names.
+27. Set isPreference and requiresHumanReview to true for every coach request. Do not claim a coach preference is league policy. Do not recommend a referee yourself.
+28. If a message combines a call-out or delay with a coach preference, flag it for separate human review.
 Return only the requested JSON object.
 `;
 
 // ==========================================
 // EXPECTED RESPONSE STRUCTURE
 // ==========================================
+
+const coachTypes: CoachRequestType[] = [
+  "certification_preference", "specific_referee", "experience_preference",
+  "referee_change", "court_change", "time_change", "rule_exception", "other", "unknown"
+];
+const fairnessTypes: CoachFairnessConcern[] = [
+  "personal_preference", "favoritism", "discrimination", "certification_exception",
+  "unverified_experience", "unsupported_criteria", "ambiguous_request"
+];
+const coachProperties = {
+  requestType: { type: "string", enum: coachTypes },
+  requestedRefereeName: { type: ["string", "null"] },
+  requestedCertificationLevel: { type: ["integer", "null"], minimum: 0 },
+  requestedCourt: { type: ["integer", "null"], minimum: 1 },
+  requestedTime: { type: ["string", "null"] },
+  statedReason: { type: ["string", "null"] },
+  fairnessConcerns: { type: "array", items: { type: "string", enum: fairnessTypes } },
+  supportingText: { type: "array", items: { type: "string" } },
+  isPreference: { type: "boolean", enum: [true] },
+  requiresHumanReview: { type: "boolean", enum: [true] }
+};
 
 const schema = {
   type: "object",
@@ -222,6 +249,13 @@ const schema = {
       ]
     },
 
+    coachRequest: {
+      anyOf: [
+        { type: "null" },
+        { type: "object", properties: coachProperties,
+          required: Object.keys(coachProperties), additionalProperties: false }
+      ]
+    },
     refereeNames: {
       type: "array",
       items: {
@@ -340,10 +374,14 @@ function validateParsedUpdate(
   }
 
   return {
-    ...(data as unknown as Omit<
-      ParsedUpdate,
-      "originalMessage"
-    >),
+    type: data.type as ParsedUpdate["type"],
+    refereeNames: data.refereeNames as string[],
+    gameId: data.gameId as number | null,
+    court: data.court as number | null,
+    delayMinutes: data.delayMinutes as number | null,
+    summary: data.summary as string,
+    missingInformation: data.missingInformation as string[],
+    coachRequest: data.coachRequest as CoachRequestDetails | null | undefined,
 
     originalMessage
   };
@@ -370,6 +408,52 @@ function verifyDelay(message: string): number | null {
   const [, amount, unit] = matches[0];
   const minutes = Number(amount) * (/^(hour|hr)/.test(unit) ? 60 : 1);
   return Number.isSafeInteger(minutes) && minutes > 0 ? minutes : null;
+}
+
+// Coach details are advisory. Invalid or unsupported details require review.
+function verifyCoachRequest(parsed: ParsedUpdate, missing: string[]): CoachRequestDetails | null {
+  const d = parsed.coachRequest;
+  const text = parsed.originalMessage;
+  const contains = (v: string) => v.trim().length > 0 && text.toLowerCase().includes(v.trim().toLowerCase());
+  const nullableText = (v: unknown): v is string | null => v === null || (typeof v === "string" && contains(v));
+  const nullableInt = (v: unknown, min: number): v is number | null => v === null || (typeof v === "number" && Number.isSafeInteger(v) && v >= min);
+  if (!d || typeof d !== "object" || !coachTypes.includes(d.requestType) ||
+      !nullableText(d.requestedRefereeName) || !nullableText(d.requestedTime) ||
+      !nullableText(d.statedReason) || !nullableInt(d.requestedCertificationLevel, 0) ||
+      !nullableInt(d.requestedCourt, 1) || !Array.isArray(d.fairnessConcerns) ||
+      !d.fairnessConcerns.every(c => fairnessTypes.includes(c)) ||
+      !Array.isArray(d.supportingText) || !d.supportingText.length ||
+      !d.supportingText.every(v => typeof v === "string" && contains(v))) {
+    missing.push("Coach request details require confirmation.");
+    return null;
+  }
+  const concerns = new Set<CoachFairnessConcern>(d.fairnessConcerns);
+  const levels = [...new Set([...text.matchAll(/\blevel\s*(\d+)\b/gi)].map(m => Number(m[1])))];
+  if (levels.length > 1 || (d.requestedCertificationLevel !== null &&
+      (levels.length !== 1 || levels[0] !== d.requestedCertificationLevel))) {
+    missing.push("Requested certification level cannot be verified.");
+  }
+  if (d.requestType === "certification_preference" && d.requestedCertificationLevel === null)
+    missing.push("Requested certification level is required.");
+  if (d.requestType === "specific_referee" && !d.requestedRefereeName)
+    missing.push("Requested referee name is required.");
+  if (d.requestedCourt !== null && !new RegExp(`\\bcourt\\s*#?\\s*${d.requestedCourt}\\b`, "i").test(text))
+    missing.push("Requested court cannot be verified.");
+  if (d.requestType === "specific_referee") concerns.add("personal_preference");
+  if (d.requestType === "experience_preference") concerns.add("unverified_experience");
+  if (d.requestType === "rule_exception") concerns.add("certification_exception");
+  if (/\b(?:favor(?:s|ed|itism)?|biased|preferential treatment|give us an advantage)\b/i.test(text)) concerns.add("favoritism");
+  if (/\b(?:female|male|women|woman|men|man|race|racial|ethnicity|religion|gender|nationality|disabled|disability)\b/i.test(text)) concerns.add("discrimination");
+  if (/\b(?:ignore|bypass|waive|override|regardless of|even though)\b/i.test(text)) concerns.add("unsupported_criteria");
+  if (d.requestType === "unknown" || d.requestType === "other") concerns.add("ambiguous_request");
+  if (parsed.refereeNames.length) missing.push("Mixed coach request and referee availability report requires review.");
+  return {
+    requestType: d.requestType, requestedRefereeName: d.requestedRefereeName,
+    requestedCertificationLevel: d.requestedCertificationLevel, requestedCourt: d.requestedCourt,
+    requestedTime: d.requestedTime, statedReason: d.statedReason,
+    fairnessConcerns: [...concerns], supportingText: [...new Set(d.supportingText)],
+    isPreference: true, requiresHumanReview: true
+  };
 }
 
 function checkRequiredInformation(
@@ -488,10 +572,13 @@ function checkRequiredInformation(
     }
   }
 
+  let coachRequest: CoachRequestDetails | null = null;
+
   // Coach request requirements.
 
   if (parsed.type === "coach_request") {
-    if (parsed.gameId === null) {
+    coachRequest = verifyCoachRequest(parsed, missing);
+    if (parsed.gameId === null || uniqueGames.length !== 1 || uniqueGames[0] !== parsed.gameId) {
       missing.push("gameId");
     }
   }
@@ -552,6 +639,9 @@ function checkRequiredInformation(
 
   // Build court delay summaries from validated data, not model prose.
   let summary = parsed.summary;
+  if (parsed.type === "coach_request") {
+    summary = "Reported coach request. Human review is required.";
+  }
   if (parsed.type === "court_delay") {
     const target = "Reported court delay";
     if (missingInformation.length > 0 || delayMinutes === null) {
@@ -571,6 +661,7 @@ function checkRequiredInformation(
   return {
     ...parsed,
     summary,
+    coachRequest,
     delayMinutes,
     refereeNames,
     missingInformation
