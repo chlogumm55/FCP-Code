@@ -90,6 +90,7 @@ Output:
   "gameId": 703,
   "court": null,
   "delayMinutes": null,
+  "coachRequest": null,
   "summary": "Michael Smith is unavailable for Game 703.",
   "missingInformation": []
 }
@@ -106,6 +107,7 @@ Output:
   "gameId": 703,
   "court": null,
   "delayMinutes": null,
+  "coachRequest": null,
   "summary": "David Jones cannot attend Game 703.",
   "missingInformation": []
 }
@@ -123,6 +125,7 @@ Output:
   "gameId": 703,
   "court": null,
   "delayMinutes": null,
+  "coachRequest": null,
   "summary": "Michael Smith and David Jones are unavailable for Game 703.",
   "missingInformation": []
 }
@@ -140,16 +143,14 @@ Output:
   "gameId": 703,
   "court": 5,
   "delayMinutes": 30,
+  "coachRequest": null,
   "summary": "Court 5 is delayed by 30 minutes.",
   "missingInformation": []
 }
 
 EXAMPLE 5:
-
 Input:
-We need a more experienced U12 referee
-for Game 703.
-
+We need a more experienced U12 referee for Game 703.
 Output:
 {
   "type": "coach_request",
@@ -157,7 +158,23 @@ Output:
   "gameId": 703,
   "court": null,
   "delayMinutes": null,
-  "summary": "Coach requests an experienced U12 referee.",
+  "coachRequest": {
+    "requestType": "experience_preference",
+    "requestedRefereeName": null,
+    "requestedCertificationLevel": null,
+    "requestedCourt": null,
+    "requestedTime": null,
+    "statedReason": null,
+    "fairnessConcerns": [
+      "unverified_experience"
+    ],
+    "supportingText": [
+      "We need a more experienced U12 referee for Game 703."
+    ],
+    "isPreference": true,
+    "requiresHumanReview": true
+  },
+  "summary": "Reported coach request.",
   "missingInformation": []
 }
 
@@ -173,6 +190,7 @@ Output:
   "gameId": null,
   "court": null,
   "delayMinutes": null,
+  "coachRequest": null,
   "summary": "An unidentified referee is unavailable.",
   "missingInformation": ["refereeNames", "gameId"]
 }
@@ -190,8 +208,98 @@ Output:
   "gameId": null,
   "court": null,
   "delayMinutes": null,
+  "coachRequest": null,
   "summary": "Multiple referees and games are affected.",
   "missingInformation": ["Multiple games require separate review"]
+}
+
+EXAMPLE 8:
+Input:
+Can we get a Level 6 referee for Game 703?
+Output:
+{
+  "type": "coach_request",
+  "refereeNames": [],
+  "gameId": 703,
+  "court": null,
+  "delayMinutes": null,
+  "coachRequest": {
+    "requestType": "certification_preference",
+    "requestedRefereeName": null,
+    "requestedCertificationLevel": 6,
+    "requestedCourt": null,
+    "requestedTime": null,
+    "statedReason": null,
+    "fairnessConcerns": [],
+    "supportingText": [
+      "Can we get a Level 6 referee for Game 703?"
+    ],
+    "isPreference": true,
+    "requiresHumanReview": true
+  },
+  "summary": "Reported coach request.",
+  "missingInformation": []
+}
+
+EXAMPLE 9:
+Input:
+Can we have David Jones referee Game 703?
+Output:
+{
+  "type": "coach_request",
+  "refereeNames": [],
+  "gameId": 703,
+  "court": null,
+  "delayMinutes": null,
+  "coachRequest": {
+    "requestType": "specific_referee",
+    "requestedRefereeName": "David Jones",
+    "requestedCertificationLevel": null,
+    "requestedCourt": null,
+    "requestedTime": null,
+    "statedReason": null,
+    "fairnessConcerns": [
+      "personal_preference"
+    ],
+    "supportingText": [
+      "Can we have David Jones referee Game 703?"
+    ],
+    "isPreference": true,
+    "requiresHumanReview": true
+  },
+  "summary": "Reported coach request.",
+  "missingInformation": []
+}
+
+EXAMPLE 10:
+Input:
+Assign Rob Young to Game 703 even though he is only Level 4.
+Output:
+{
+  "type": "coach_request",
+  "refereeNames": [],
+  "gameId": 703,
+  "court": null,
+  "delayMinutes": null,
+  "coachRequest": {
+    "requestType": "specific_referee",
+    "requestedRefereeName": "Rob Young",
+    "requestedCertificationLevel": 4,
+    "requestedCourt": null,
+    "requestedTime": null,
+    "statedReason": null,
+    "fairnessConcerns": [
+      "certification_exception",
+      "unsupported_criteria"
+    ],
+    "supportingText": [
+      "Assign Rob Young to Game 703 even though he is only Level 4."
+    ],
+    "isPreference": true,
+    "requiresHumanReview": true
+  },
+  "summary": "Reported coach request.",
+  "missingInformation": []
 }
 
 17. For court_delay, extract delayMinutes as a positive integer in minutes.
@@ -201,12 +309,13 @@ Output:
 21. Never infer a duration from a game ID, court number, or clock time.
 22. Never describe an uncertain delay as a confirmed duration in the summary.
 
-23. For coach_request, return coachRequest with all fields in the schema. For other types return null (or omit coachRequest). Never treat a requested referee as unavailable merely because they are requested.
+23. For coach_request, return coachRequest with all fields in the schema. For other types return null. Never treat a requested referee as unavailable merely because they are requested.
 24. Classify certification preferences, specific referee requests, experience preferences, referee changes, court changes, time changes, rule exceptions, or unknown requests. For mixed or unclear requests flag ambiguity.
 25. Extract only explicit requested names, certification levels, destination courts, times and stated reasons. Use null for absent fields. The court field at the top level means the current court, not the requested destination.
 26. supportingText must contain exact excerpts from the original message. Flag personal preference, favoritism, discrimination, certification exceptions, unverified experience, unsupported criteria and ambiguity where applicable. Never infer demographic attributes from names.
 27. Set isPreference and requiresHumanReview to true for every coach request. Do not claim a coach preference is league policy. Do not recommend a referee yourself.
 28. If a message combines a call-out or delay with a coach preference, flag it for separate human review.
+refereeNames is ONLY for explicit unavailability reports, never requested names.
 Return only the requested JSON object.
 `;
 
@@ -294,6 +403,7 @@ const schema = {
     "gameId",
     "court",
     "delayMinutes",
+    "coachRequest",
     "summary",
     "missingInformation"
   ],
@@ -456,9 +566,40 @@ function verifyCoachRequest(parsed: ParsedUpdate, missing: string[]): CoachReque
   };
 }
 
+// Recover only narrowly defined, explicit single-game requests.
+// Any extra wording stays subject to normal model validation.
+function recoverSimpleCoachRequest(parsed: ParsedUpdate): ParsedUpdate {
+  if (parsed.type !== "coach_request") return parsed;
+  const text = parsed.originalMessage.trim();
+  const level = /^(?:can (?:we|I) (?:get|have)|we (?:need|request|would like)) a level (\d+) referee for game (\d+)\??\.?$/i.exec(text);
+  const named = /^(?:can (?:we|I) have|we (?:request|would like)) ([A-Za-z][A-Za-z'-]+(?: [A-Za-z][A-Za-z'-]+){1,3}) referee game (\d+)\??\.?$/i.exec(text);
+  const exception = /^assign ([A-Za-z][A-Za-z'-]+(?: [A-Za-z][A-Za-z'-]+){1,3}) to game (\d+) even though (?:he|she|they) (?:is|are) only level (\d+)\.?$/i.exec(text);
+  if (!level && !named && !exception) return parsed;
+  const gameId = Number((level ?? named ?? exception)![2]);
+  const certification = level ? Number(level[1]) : exception ? Number(exception[3]) : null;
+  if (gameId !== parsed.gameId || !Number.isSafeInteger(gameId) ||
+      (certification !== null && !Number.isSafeInteger(certification))) return parsed;
+  const name = named?.[1] ?? exception?.[1] ?? null;
+  // Do not discard unexpected names or model-reported uncertainty.
+  if (parsed.refereeNames.some(n => !name || n.trim().toLowerCase() !== name.toLowerCase())) return parsed;
+  const concerns: CoachFairnessConcern[] = name ? ["personal_preference"] : [];
+  if (exception) concerns.push("certification_exception", "unsupported_criteria");
+  for (const concern of Array.isArray(parsed.coachRequest?.fairnessConcerns) ? parsed.coachRequest.fairnessConcerns : []) {
+    if (fairnessTypes.includes(concern) && !concerns.includes(concern)) concerns.push(concern);
+  }
+  return { ...parsed, refereeNames: [], coachRequest: {
+    requestType: name ? "specific_referee" : "certification_preference",
+    requestedRefereeName: name, requestedCertificationLevel: certification,
+    requestedCourt: null, requestedTime: null, statedReason: null,
+    fairnessConcerns: concerns, supportingText: [text],
+    isPreference: true, requiresHumanReview: true
+  }};
+}
+
 function checkRequiredInformation(
   parsed: ParsedUpdate
 ): ParsedUpdate {
+  parsed = recoverSimpleCoachRequest(parsed);
   const missing: string[] = [];
 
   const originalMessage =
