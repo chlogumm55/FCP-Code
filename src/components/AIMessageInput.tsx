@@ -79,6 +79,27 @@ const exampleMessages = [
 
 const MAX_MESSAGE_LENGTH = 2000;
 
+type SpeechResultEvent = {
+  resultIndex: number;
+  results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+};
+interface BrowserRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onstart: (() => void) | null;
+  onend: (() => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onresult: ((event: SpeechResultEvent) => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+type SpeechWindow = Window & {
+  SpeechRecognition?: new () => BrowserRecognition;
+  webkitSpeechRecognition?: new () => BrowserRecognition;
+};
+
 // ==========================================
 // AI MESSAGE INPUT
 // ==========================================
@@ -104,6 +125,85 @@ export default function AIMessageInput({
   const [error, setError] =
     useState("");
 
+  const [voiceState, setVoiceState] = useState<"idle" | "starting" | "listening" | "stopping">("idle");
+  const [voiceError, setVoiceError] = useState("");
+  const recognitionRef = useRef<BrowserRecognition | null>(null);
+  const voiceBusy = voiceState !== "idle";
+  const speechWindow = window as SpeechWindow;
+  const Recognition = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
+
+  function cancelDictation() {
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    if (recognition) {
+      recognition.onstart = recognition.onend = recognition.onerror = recognition.onresult = null;
+      try { recognition.abort(); } catch { /* Already stopped. */ }
+    }
+  }
+
+  useEffect(() => {
+    if (disabled) {
+      cancelDictation();
+      setVoiceState("idle");
+    }
+  }, [disabled]);
+
+  function startDictation() {
+    if (!Recognition || disabled || loading || requestActive.current || recognitionRef.current) return;
+    setVoiceError("");
+    const recognition = new Recognition();
+    recognitionRef.current = recognition;
+    recognition.lang = "en-US";
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    setVoiceState("starting");
+    recognition.onstart = () => {
+      if (recognitionRef.current === recognition) setVoiceState("listening");
+    };
+    recognition.onresult = event => {
+      if (recognitionRef.current !== recognition) return;
+      const parts: string[] = [];
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) parts.push(event.results[i][0].transcript.trim());
+      }
+      const text = parts.filter(Boolean).join(" ");
+      if (text) setMessage(previous => (previous.trimEnd() + (previous.trim() ? " " : "") + text).slice(0, MAX_MESSAGE_LENGTH));
+    };
+    recognition.onerror = event => {
+      if (recognitionRef.current !== recognition) return;
+      setVoiceError(event.error === "not-allowed" || event.error === "service-not-allowed"
+        ? "Microphone permission or speech service access was denied. You can still type your update."
+        : `Dictation could not continue (${event.error}). Review your text or try again.`);
+      cancelDictation();
+      setVoiceState("idle");
+    };
+    recognition.onend = () => {
+      if (recognitionRef.current !== recognition) return;
+      recognitionRef.current = null;
+      setVoiceState("idle");
+    };
+    try { recognition.start(); } catch {
+      cancelDictation();
+      setVoiceState("idle");
+      setVoiceError("Unable to start dictation. You can still type your update.");
+    }
+  }
+
+  function stopDictation() {
+    const recognition = recognitionRef.current;
+    if (!recognition) return;
+    if (voiceState === "starting" || voiceState === "stopping") {
+      cancelDictation();
+      setVoiceState("idle");
+      return;
+    }
+    setVoiceState("stopping");
+    try { recognition.stop(); } catch {
+      cancelDictation();
+      setVoiceState("idle");
+    }
+  }
+
   // Prevent duplicate analysis requests.
 
   const requestActive = useRef(false);
@@ -118,6 +218,7 @@ export default function AIMessageInput({
 
     return () => {
       mountedRef.current = false;
+      cancelDictation();
     };
   }, []);
 
@@ -130,6 +231,7 @@ export default function AIMessageInput({
   ) {
     if (
       disabled ||
+      recognitionRef.current !== null ||
       loading ||
       requestActive.current
     ) {
@@ -148,6 +250,7 @@ export default function AIMessageInput({
   function clearMessage() {
     if (
       disabled ||
+      recognitionRef.current !== null ||
       loading ||
       requestActive.current
     ) {
@@ -169,6 +272,7 @@ export default function AIMessageInput({
 
     if (
       !trimmedMessage ||
+      recognitionRef.current !== null ||
       disabled ||
       requestActive.current
     ) {
@@ -296,7 +400,7 @@ export default function AIMessageInput({
 
       <p className="muted-copy">
 
-        Enter a referee call-out,
+        Type, paste, or dictate a referee call-out,
         court delay, or coach request.
 
       </p>
@@ -355,7 +459,7 @@ export default function AIMessageInput({
               className="nav-btn"
 
               disabled={
-                disabled || loading
+                disabled || loading || voiceBusy
               }
 
               onClick={() =>
@@ -379,6 +483,24 @@ export default function AIMessageInput({
           SCHEDULING MESSAGE INPUT
       ================================== */}
 
+      <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", padding: "12px", marginBottom: "12px" }}>
+        <strong style={{ color: "var(--primary)", fontSize: "0.75rem" }}>VOICE INPUT</strong>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "8px" }}>
+          <button type="button" className="nav-btn" onClick={startDictation}
+            disabled={!Recognition || disabled || loading || voiceBusy}>Start Dictation</button>
+          <button type="button" className="nav-btn" onClick={stopDictation}
+            disabled={!voiceBusy}>{voiceState === "stopping" ? "Cancel remaining dictation" : "Stop Dictation"}</button>
+        </div>
+        <p role="status" aria-live="polite" className="muted-copy">
+          {!Recognition ? "Speech recognition is unavailable in this browser. Type or paste your update instead."
+            : voiceState === "listening" ? "Listening... microphone active."
+            : voiceState === "starting" ? "Starting microphone..."
+            : voiceState === "stopping" ? "Finishing dictation..."
+            : "Microphone inactive. Review and edit the transcript before analysis."}
+        </p>
+        {voiceError && <p role="alert" style={{ color: "#c53030" }}>{voiceError}</p>}
+        <small>Dictation may send audio to your browser provider's speech service. Use sample scheduling data only. Text is appended to the message (up to 2,000 characters). Nothing is submitted for analysis automatically.</small>
+      </div>
       <textarea
         aria-label="Scheduling update"
 
@@ -394,7 +516,7 @@ export default function AIMessageInput({
           "30 minutes behind."
         }
 
-        disabled={disabled || loading}
+        disabled={disabled || loading || voiceBusy}
 
         maxLength={MAX_MESSAGE_LENGTH}
 
@@ -462,6 +584,7 @@ export default function AIMessageInput({
           disabled={
             disabled ||
             loading ||
+            voiceBusy ||
             !message
           }
         >
@@ -486,6 +609,7 @@ export default function AIMessageInput({
         disabled={
           disabled ||
           loading ||
+          voiceBusy ||
           !message.trim()
         }
       >
