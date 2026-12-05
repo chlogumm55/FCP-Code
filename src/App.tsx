@@ -137,6 +137,8 @@ export default function App() {
       createInitialReferees
     );
 
+  const [recentChange, setRecentChange] = useState<{ gameIds: number[]; label: string } | null>(null);
+
   const [message, setMessageText] = useState("");
   const [noticeKind, setNoticeKind] = useState<NoticeKind>("info");
   const [reviewOutcome, setReviewOutcome] = useState<ReviewOutcome>("pending");
@@ -486,6 +488,7 @@ export default function App() {
     gameId: number,
     refereeName: string
   ) {
+    setRecentChange({ gameIds: [gameId], label: "Assignment updated" });
     setHistory(previous => [
       ...previous,
       {
@@ -752,6 +755,7 @@ export default function App() {
         setMessage("Delay approval blocked: game records or referee coverage require review.", "warning");
         return;
       }
+      setRecentChange({ gameIds: [change.gameId], label: "Schedule updated" });
       setHistory(previous => [...previous, { games, referees }]);
       setGames(previous => previous.map(game => game.id === change.gameId
         ? { ...game, time: change.proposedTime, date: change.proposedDate, court: change.proposedCourt, status: "Pending Ref" }
@@ -1242,6 +1246,12 @@ export default function App() {
     }
     analysisGenerationRef.current += 1;
 
+    const changedGameIds = previous.games.filter(old => games.some(current =>
+      current.id === old.id && (current.referee !== old.referee || current.time !== old.time ||
+        current.date !== old.date || current.court !== old.court ||
+        (current.status === "Ref Confirmed") !== (old.status === "Ref Confirmed"))
+    )).map(game => game.id);
+    setRecentChange(changedGameIds.length ? { gameIds: changedGameIds, label: "Change undone" } : null);
     setGames(previous.games.map(game => game.status === "Ref Proposed" ? { ...game, status: "Pending Ref" } : game));
     setReviewOutcome("undone");
 
@@ -1362,6 +1372,30 @@ export default function App() {
   // ========================================
   // ELIGIBILITY CHECK DISPLAY
   // ========================================
+
+  function renderSchedulingTransparency() {
+    return (
+      <details className="source-snippet-box" key={aiRecommendation?.id ?? "no-analysis"}>
+        <summary style={{ cursor: "pointer", fontWeight: 600 }}>What did the AI check?</summary>
+        <p className="muted-copy">The language model interprets the message; the scheduling engine evaluates recorded rules. Checks depend on the request and may stop early when information is missing.</p>
+        {aiRecommendation ? <>
+          <strong>REPORTED CHECKS AND EVIDENCE</strong>
+          {recommendationHandled && <p className="muted-copy">Historical analysis — not a new verification.</p>}
+          {aiRecommendation.evidence.length ? <ul>{aiRecommendation.evidence.map((item, i) => <li key={i}>{item}</li>)}</ul> : <p>No verified evidence returned.</p>}
+          {aiRecommendation.warnings.length > 0 && <><strong>WARNINGS</strong><ul>{aiRecommendation.warnings.map((item, i) => <li key={i}>{item}</li>)}</ul></>}
+          {aiRecommendation.stopReason && <p><strong>Stop reason:</strong> {aiRecommendation.stopReason}</p>}
+          <button type="button" className="text-btn" onClick={() => setView(2)}>View full explanation</button>
+        </> : <p>Submit an update to see the evidence for that request.</p>}
+        <p><strong>NOT AUTOMATICALLY VERIFIED</strong></p>
+        <ul>
+          <li>Travel time between locations and required rest periods.</li>
+          <li>Real-time referee availability and court access.</li>
+          <li>Experience history and unrecorded league policies.</li>
+        </ul>
+        <p className="muted-copy">Human review is required before schedule changes. Confidence is not a guarantee of accuracy.</p>
+      </details>
+    );
+  }
 
   function renderCourtDelay(showVerification = false) {
     if (!isCourtDelay) return null;
@@ -1808,6 +1842,12 @@ export default function App() {
                           {game.status}
 
                         </span>
+
+                        {recentChange?.gameIds.includes(game.id) && (
+                          <div style={{ marginTop: "6px", padding: "5px 8px", borderLeft: "3px solid #276749", background: "#e6f4ea", color: "#22543d", fontSize: "0.75rem", fontWeight: 600 }}>
+                            {recentChange.label} — latest change
+                          </div>
+                        )}
 
                         {game.referee && (
 
@@ -2465,6 +2505,8 @@ export default function App() {
 
               </p>
 
+              {renderSchedulingTransparency()}
+
               {availabilityRecords.length > 0 && (
 
                 <div className="source-snippet-box">
@@ -2892,6 +2934,8 @@ export default function App() {
                 referee assignments.
 
               </p>
+
+              {renderSchedulingTransparency()}
 
               <div className="proposed-card">
 
