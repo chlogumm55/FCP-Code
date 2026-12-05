@@ -53,6 +53,66 @@ export interface GameInfo {
 }
 
 // ==========================================
+// COACH REQUEST TYPES
+// ==========================================
+
+export type CoachRequestType =
+  | "certification_preference"
+  | "specific_referee"
+  | "experience_preference"
+  | "referee_change"
+  | "court_change"
+  | "time_change"
+  | "rule_exception"
+  | "other"
+  | "unknown";
+
+// ==========================================
+// COACH REQUEST FAIRNESS CONCERNS
+// ==========================================
+
+export type CoachFairnessConcern =
+  | "personal_preference"
+  | "favoritism"
+  | "discrimination"
+  | "certification_exception"
+  | "unverified_experience"
+  | "unsupported_criteria"
+  | "ambiguous_request";
+
+// ==========================================
+// STRUCTURED COACH REQUEST
+// ==========================================
+
+export interface CoachRequestDetails {
+  requestType: CoachRequestType;
+
+  requestedRefereeName: string | null;
+
+  requestedCertificationLevel: number | null;
+
+  requestedCourt: number | null;
+
+  requestedTime: string | null;
+
+  statedReason: string | null;
+
+  fairnessConcerns: CoachFairnessConcern[];
+
+  // Supporting excerpts from the original
+  // message that require validation.
+
+  supportingText: string[];
+
+  // Coach preferences are not mandatory
+  // league requirements.
+
+  isPreference: boolean;
+
+  requiresHumanReview: true;
+}
+
+// ==========================================
 // PARSED AI UPDATE
 // ==========================================
 
@@ -66,6 +126,11 @@ export interface ParsedUpdate {
   // Null means the duration is unknown.
 
   delayMinutes?: number | null;
+
+  // Structured coach request information.
+  // Null for unrelated disruption types.
+
+  coachRequest?: CoachRequestDetails | null;
 
   summary: string;
   missingInformation: string[];
@@ -81,6 +146,91 @@ export interface RefereeEligibility {
   refereeName: string;
   eligible: boolean;
   reasons: string[];
+}
+
+// ==========================================
+// COACH REQUEST CHECK TYPES
+// ==========================================
+
+export type CoachRequestCheckType =
+  | "game_verification"
+  | "referee_verification"
+  | "minimum_certification"
+  | "requested_certification"
+  | "availability"
+  | "assignment_conflict"
+  | "previous_callout"
+  | "active_status"
+  | "existing_assignment"
+  | "fairness"
+  | "favoritism"
+  | "discrimination"
+  | "experience_verification"
+  | "league_policy"
+  | "missing_information"
+  | "unsupported_request"
+  | "other";
+
+// ==========================================
+// COACH REQUEST VALIDATION CHECKS
+// ==========================================
+
+export interface CoachRequestCheck {
+  type: CoachRequestCheckType;
+
+  status:
+    | "passed"
+    | "warning"
+    | "blocking";
+
+  description: string;
+
+  refereeId: string | null;
+}
+
+// ==========================================
+// COACH REQUEST RECOMMENDATION
+// ==========================================
+
+export interface CoachRequestRecommendation {
+  gameId: number | null;
+
+  request: CoachRequestDetails;
+
+  // Mandatory league requirement.
+
+  minimumCertificationLevel: number | null;
+
+  // Optional qualification requested
+  // by the coach.
+
+  requestedCertificationLevel: number | null;
+
+  proposedReferee: Referee | null;
+
+  eligibilityChecks: RefereeEligibility[];
+
+  requestChecks: CoachRequestCheck[];
+
+  fairnessConcerns: CoachFairnessConcern[];
+
+  explanation: string;
+
+  evidence: string[];
+
+  warnings: string[];
+
+  confidence: ConfidenceLevel;
+
+  status: "proposed" | "halted";
+
+  requiresApproval: true;
+
+  requiresHumanReview: true;
+
+  stopReason: string | null;
+
+  draftMessage: string | null;
 }
 
 // ==========================================
@@ -206,6 +356,14 @@ export interface AIRecommendation {
 
   proposedCourtDelay?:
     | CourtDelayRecommendation
+    | null;
+
+  // Coach request recommendation.
+  // Null when the disruption does not
+  // involve a coach request.
+
+  proposedCoachRequest?:
+    | CoachRequestRecommendation
     | null;
 
   explanation: string;
