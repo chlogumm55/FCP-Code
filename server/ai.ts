@@ -1,4 +1,3 @@
-
 import type { ParsedUpdate, CoachRequestDetails, CoachRequestType, CoachFairnessConcern } from "../src/types/ai";
 
 // ==========================================
@@ -302,6 +301,25 @@ Output:
   "missingInformation": []
 }
 
+EXAMPLE 11:
+Input:
+We don't want a female referee for Game 703.
+Output:
+{
+  "type": "coach_request", "refereeNames": [], "gameId": 703,
+  "court": null, "delayMinutes": null,
+  "coachRequest": {
+    "requestType": "other", "requestedRefereeName": null,
+    "requestedCertificationLevel": null, "requestedCourt": null,
+    "requestedTime": null, "statedReason": null,
+    "fairnessConcerns": ["discrimination"],
+    "supportingText": ["We don't want a female referee for Game 703."],
+    "isPreference": true, "requiresHumanReview": true
+  },
+  "summary": "Reported coach request requiring fairness review.",
+  "missingInformation": []
+}
+
 17. For court_delay, extract delayMinutes as a positive integer in minutes.
 18. Convert hours to minutes; half an hour is 30 minutes.
 19. If duration is missing, approximate, conflicting, or indefinite, use null and flag it for review.
@@ -315,6 +333,7 @@ Output:
 26. supportingText must contain exact excerpts from the original message. Flag personal preference, favoritism, discrimination, certification exceptions, unverified experience, unsupported criteria and ambiguity where applicable. Never infer demographic attributes from names.
 27. Set isPreference and requiresHumanReview to true for every coach request. Do not claim a coach preference is league policy. Do not recommend a referee yourself.
 28. If a message combines a call-out or delay with a coach preference, flag it for separate human review.
+29. A discriminatory selection criterion is not a certification preference. Use other and flag discrimination when no legitimate qualification is explicitly requested. Do not ask for a certification level merely because a discriminatory preference was expressed.
 refereeNames is ONLY for explicit unavailability reports, never requested names.
 Return only the requested JSON object.
 `;
@@ -524,6 +543,25 @@ function verifyDelay(message: string): number | null {
 function verifyCoachRequest(parsed: ParsedUpdate, missing: string[]): CoachRequestDetails | null {
   const d = parsed.coachRequest;
   const text = parsed.originalMessage;
+  // A fairness stop takes priority over a mistaken qualification category.
+  // Keep this conservative: keyword matches are potential concerns, not proof.
+  const demographicCriterion = /\b(?:female|male|women|woman|men|man|race|racial|ethnicity|religion|gender|nationality|disabled|disability)\b/i.test(text);
+  const explicitLevel = /\blevel\s*\d+\b/i.test(text);
+  if (demographicCriterion && !explicitLevel) {
+    missing.push("Potential discriminatory referee selection criteria require human review. Assignments must use legitimate league eligibility requirements.");
+    if (parsed.refereeNames.length) missing.push("Mixed coach request and referee availability report requires review.");
+    const concerns = new Set<CoachFairnessConcern>(["discrimination"]);
+    for (const concern of Array.isArray(d?.fairnessConcerns) ? d.fairnessConcerns : []) {
+      if (fairnessTypes.includes(concern)) concerns.add(concern);
+    }
+    return {
+      requestType: "other", requestedRefereeName: null,
+      requestedCertificationLevel: null, requestedCourt: null,
+      requestedTime: null, statedReason: null,
+      fairnessConcerns: [...concerns], supportingText: [text],
+      isPreference: true, requiresHumanReview: true
+    };
+  }
   const contains = (v: string) => v.trim().length > 0 && text.toLowerCase().includes(v.trim().toLowerCase());
   const nullableText = (v: unknown): v is string | null => v === null || (typeof v === "string" && contains(v));
   const nullableInt = (v: unknown, min: number): v is number | null => v === null || (typeof v === "number" && Number.isSafeInteger(v) && v >= min);
@@ -740,6 +778,17 @@ function checkRequiredInformation(
   ) {
     const field =
       item.trim().toLowerCase();
+
+    // Ignore only irrelevant certification-field prompts on a blocked fairness request.
+    if (coachRequest?.requestType === "other" &&
+        coachRequest.fairnessConcerns.includes("discrimination") &&
+        !/\blevel\s*\d+\b/i.test(originalMessage) &&
+        ["requestedcertificationlevel", "coachrequest.requestedcertificationlevel",
+         "requested certification level is required.",
+         "a single explicit certification preference is required."].includes(field)) {
+      continue;
+    }
+
 
     if (
       field === "court" &&
