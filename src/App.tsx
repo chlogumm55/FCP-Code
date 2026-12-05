@@ -158,6 +158,16 @@ export default function App() {
   const [coverageReviewed, setCoverageReviewed] = useState(false);
   const [delayReason, setDelayReason] = useState("");
   const courtSnapshot = useRef("");
+  const [coachOriginalReviewed, setCoachOriginalReviewed] = useState(false);
+  const [coachEligibilityReviewed, setCoachEligibilityReviewed] = useState(false);
+  const [coachFairnessReviewed, setCoachFairnessReviewed] = useState(false);
+  const [coachReason, setCoachReason] = useState("");
+  function resetCoachReview() {
+    setCoachOriginalReviewed(false);
+    setCoachEligibilityReviewed(false);
+    setCoachFairnessReviewed(false);
+    setCoachReason("");
+  }
 
   const [halted, setHalted] =
     useState(false);
@@ -535,6 +545,7 @@ export default function App() {
       return;
     }
 
+    resetCoachReview();
     setCourtVerified(false);
     setCoverageReviewed(false);
     setDelayReason("");
@@ -580,12 +591,13 @@ export default function App() {
 
     setAnalyzing(false);
 
+    resetCoachReview();
     // Save verified-identity call-out reports,
     // including reports that produce no solution.
 
-    applyAvailabilityUpdates(
-      recommendation.availabilityUpdates
-    );
+    if (recommendation.disruption.type === "referee_callout") {
+      applyAvailabilityUpdates(recommendation.availabilityUpdates);
+    }
 
     setAIRecommendation(recommendation);
 
@@ -593,7 +605,7 @@ export default function App() {
     setReviewOutcome(recommendation.status === "halted" ? "halted" : "pending");
     setGames(previous => previous.map(game => {
       if (game.status === "Ref Confirmed") return game;
-      return { ...game, status: recommendation.status === "proposed" && recommendation.disruption.type === "referee_callout" && game.id === recommendation.gameId ? "Ref Proposed" : "Pending Ref" };
+      return { ...game, status: recommendation.status === "proposed" && (recommendation.disruption.type === "referee_callout" || recommendation.disruption.type === "coach_request") && game.id === recommendation.gameId ? "Ref Proposed" : "Pending Ref" };
     }));
 
     if (recommendation.status === "halted") {
@@ -636,6 +648,10 @@ export default function App() {
 
     if (recommendation.disruption.type === "court_delay") {
       log(`AI proposed a court delay for Game ${recommendation.gameId}.`);
+      return;
+    }
+    if (recommendation.disruption.type === "coach_request") {
+      log(`AI proposed a coach request for Game ${recommendation.gameId}.`);
       return;
     }
     log(
@@ -752,6 +768,11 @@ export default function App() {
       return;
     }
 
+    if (aiRecommendation.disruption.type === "coach_request" && !coachApprovalReady()) {
+      setMessage("Coach request approval blocked. Complete verification and review current records.", "warning");
+      return;
+    }
+
     const gameId =
       aiRecommendation.gameId;
 
@@ -828,7 +849,9 @@ export default function App() {
     );
 
     log(
-      `Marcus approved ${referee.name} for Game ${gameId}.`
+      aiRecommendation.disruption.type === "coach_request"
+        ? `Marcus approved coach request for Game ${gameId}: ${referee.name}. Verification: ${coachReason.trim()}`
+        : `Marcus approved ${referee.name} for Game ${gameId}.`
     );
 
     setView(1);
@@ -857,13 +880,13 @@ export default function App() {
     setMessage(
       aiRecommendation.disruption.type === "court_delay"
         ? "Court delay recommendation declined. No schedule changes were made."
-        : "AI recommendation declined. Availability reports have been retained.", "warning"
+        : aiRecommendation.disruption.type === "coach_request" ? "Coach request declined. No schedule changes were made." : "AI recommendation declined. Availability reports have been retained.", "warning"
     );
 
     log(
       aiRecommendation.disruption.type === "court_delay"
         ? `Marcus declined the court delay for Game ${aiRecommendation.gameId}.`
-        : `Marcus declined the recommendation for Game ${aiRecommendation.gameId}.`
+        : aiRecommendation.disruption.type === "coach_request" ? `Marcus declined the coach request for Game ${aiRecommendation.gameId}.` : `Marcus declined the recommendation for Game ${aiRecommendation.gameId}.`
     );
 
     setView(1);
@@ -1277,10 +1300,28 @@ export default function App() {
       game.status === "Ref Proposed"
   ).length;
 
+  const isCoachRequest = aiRecommendation?.disruption.type === "coach_request";
+  const coachRequest = aiRecommendation?.proposedCoachRequest;
+  function coachApprovalReady(): boolean {
+    const c = aiRecommendation?.proposedCoachRequest;
+    const candidate = aiRecommendation?.proposedReferee;
+    if (!c || !candidate || c.status !== "proposed" || c.requiresApproval !== true ||
+        c.requiresHumanReview !== true || c.stopReason || c.gameId === null ||
+        c.gameId !== aiRecommendation?.gameId || c.proposedReferee?.id !== candidate.id ||
+        c.requestChecks.some(check => check.status === "blocking") ||
+        c.fairnessConcerns.some(concern => concern !== "personal_preference") ||
+        !coachOriginalReviewed || !coachEligibilityReviewed || !coachFairnessReviewed || !coachReason.trim() ||
+        courtSnapshot.current !== JSON.stringify({ games: currentGameRecords, referees })) return false;
+    const live = referees.find(ref => ref.id === candidate.id);
+    const game = games.find(g => g.id === c.gameId);
+    return !!live && !!game && game.status !== "Ref Confirmed" && !game.referee &&
+      getAssignmentProblems(live.name, c.gameId).length === 0 &&
+      (c.requestedCertificationLevel === null || (live.certificationLevel !== null && live.certificationLevel >= c.requestedCertificationLevel));
+  }
   const isCourtDelay = aiRecommendation?.disruption.type === "court_delay";
   const courtDelay = aiRecommendation?.proposedCourtDelay;
   const reviewLabel = halted ? "Assignment halted" : analyzing ? "Analysis in progress" : ({
-    pending: isCourtDelay ? "Proposed court delay" : "Proposed match", approved: isCourtDelay ? "Court delay approved" : "Recommendation approved", declined: isCourtDelay ? "Court delay declined" : "Recommendation declined", undone: isCourtDelay ? "Schedule change undone" : "Assignment undone", halted: "Assignment halted", outdated: "Recommendation outdated"
+    pending: isCourtDelay ? "Proposed court delay" : isCoachRequest ? "Proposed coach request" : "Proposed match", approved: isCourtDelay ? "Court delay approved" : isCoachRequest ? "Coach request approved" : "Recommendation approved", declined: isCourtDelay ? "Court delay declined" : isCoachRequest ? "Coach request declined" : "Recommendation declined", undone: isCourtDelay ? "Schedule change undone" : "Assignment undone", halted: "Assignment halted", outdated: "Recommendation outdated"
   }[reviewOutcome]);
 
   const canApprove =
@@ -1293,7 +1334,7 @@ export default function App() {
       !courtDelay.conflictChecks.some(check => check.severity === "blocking") &&
       courtVerified && coverageReviewed && !!delayReason.trim() &&
       courtSnapshot.current === JSON.stringify({ games: currentGameRecords, referees })
-      : games.some(game => game.id === aiRecommendation.gameId && game.status !== "Ref Confirmed"));
+      : isCoachRequest ? coachApprovalReady() : games.some(game => game.id === aiRecommendation.gameId && game.status !== "Ref Confirmed"));
 
   const canDecline =
     aiRecommendation?.status === "proposed" &&
@@ -1348,6 +1389,34 @@ export default function App() {
     </div>;
   }
 
+  function renderCoachRequest(showVerification = false) {
+    if (!isCoachRequest) return null;
+    if (!coachRequest) return <p className="muted-copy">Coach request details require manual review.</p>;
+    const c = coachRequest;
+    return <div className="source-snippet-box">
+      <strong>COACH REQUEST REVIEW</strong>
+      <p>Request: {c.request.requestType.replace(/_/g, " ")}</p>
+      <p>Original message: {aiRecommendation?.disruption.originalMessage}</p>
+      <p>League minimum: {c.minimumCertificationLevel === null ? "Unverified" : `Level ${c.minimumCertificationLevel}`}</p>
+      <p>Coach certification preference: {c.requestedCertificationLevel === null ? "Not specified" : `Level ${c.requestedCertificationLevel}`}</p>
+      <p>Requested referee: {c.request.requestedRefereeName ?? "Not specified"}</p>
+      <p>Recommended referee: {c.proposedReferee?.name ?? "None"}</p>
+      <p>Certification: {c.proposedReferee?.certificationLevel ?? "Unverified"}</p>
+      <p className="muted-copy">Coach preferences are advisory, not league requirements.</p>
+      <strong>ELIGIBILITY AND FAIRNESS CHECKS</strong>
+      {c.requestChecks.map((check, i) => <p key={i} style={{color: check.status === "blocking" ? "#c53030" : check.status === "warning" ? "#975a16" : "inherit"}}>{check.status}: {check.description}</p>)}
+      {c.fairnessConcerns.map(concern => <p key={concern} style={{color: "#975a16"}}>Fairness concern: {concern.replace(/_/g, " ")}</p>)}
+      {showVerification && !recommendationHandled && !halted && !manual && !analyzing && c.status === "proposed" && <div className="manual-controls">
+        <strong>HUMAN VERIFICATION REQUIRED</strong>
+        <label><input type="checkbox" checked={coachOriginalReviewed} onChange={e => setCoachOriginalReviewed(e.target.checked)} /> I reviewed the original coach request.</label>
+        <label><input type="checkbox" checked={coachEligibilityReviewed} onChange={e => setCoachEligibilityReviewed(e.target.checked)} /> I verified qualifications and availability.</label>
+        <label><input type="checkbox" checked={coachFairnessReviewed} onChange={e => setCoachFairnessReviewed(e.target.checked)} /> I reviewed fairness and favoritism.</label>
+        <label htmlFor="coach-verification-details">Verification details</label>
+        <textarea id="coach-verification-details" value={coachReason} onChange={e => setCoachReason(e.target.value)} rows={3} style={{width: "100%", font: "inherit"}} placeholder="Explain why this request is appropriate and fair." />
+      </div>}
+    </div>;
+  }
+
   function renderEligibilityChecks() {
     if (
       !aiRecommendation ||
@@ -1360,7 +1429,7 @@ export default function App() {
       <div className="source-snippet-box">
 
         <strong>
-          REFEREE ELIGIBILITY CHECKS
+          {isCoachRequest ? "LEAGUE ELIGIBILITY AND PREFERENCE MATCH" : "REFEREE ELIGIBILITY CHECKS"}
         </strong>
 
         {aiRecommendation.eligibilityChecks.map(
@@ -1403,7 +1472,7 @@ export default function App() {
 
                   {check.eligible
                     ? "— Eligible"
-                    : "— Excluded"}
+                    : isCoachRequest ? "— Not selected (see reasons)" : "— Excluded"}
 
                 </span>
 
@@ -1785,7 +1854,7 @@ export default function App() {
 
                       <td>
 
-                        {game.id === aiRecommendation?.gameId && !recommendationHandled && !isCourtDelay ? (
+                        {game.id === aiRecommendation?.gameId && !recommendationHandled && !isCourtDelay && !isCoachRequest ? (
 
                           <div className="inline-actions">
 
@@ -2075,8 +2144,9 @@ export default function App() {
 
               {renderAvailabilitySummary()}
               {renderCourtDelay()}
+               {renderCoachRequest()}
 
-              {!isCourtDelay && <p>
+              {!isCourtDelay && !isCoachRequest && <p>
 
                 <strong>
                   Recommended Referee:
@@ -2286,6 +2356,7 @@ export default function App() {
                   </div>
 
                   {renderCourtDelay(true)}
+                   {renderCoachRequest(true)}
                   {renderEligibilityChecks()}
 
                   {aiRecommendation.stopReason && (
@@ -2312,7 +2383,7 @@ export default function App() {
                       onClick={approve}
                     >
 
-                      {isCourtDelay ? "APPROVE DELAY" : "APPROVE GAME"}
+                      {isCourtDelay ? "APPROVE DELAY" : isCoachRequest ? "APPROVE REQUEST" : "APPROVE GAME"}
 
                     </button>
 
@@ -2866,7 +2937,8 @@ export default function App() {
                     </div>
 
                     {renderCourtDelay(true)}
-                    {!isCourtDelay && <>
+                   {renderCoachRequest(true)}
+                    {!isCourtDelay && !isCoachRequest && <>
                     <p>
 
                       <strong>Referee:</strong>{" "}
@@ -2929,7 +3001,7 @@ export default function App() {
 
                         {aiRecommendation.status === "halted"
                           ? "WHY DID THE AI STOP?"
-                          : isCourtDelay ? "WHY THIS DELAY?" : "WHY THIS REFEREE?"}
+                          : isCourtDelay ? "WHY THIS DELAY?" : isCoachRequest ? "WHY THIS REQUEST?" : "WHY THIS REFEREE?"}
 
                       </strong>
 
@@ -2975,7 +3047,7 @@ export default function App() {
 
                         <CheckCircle2 size={15} />
 
-                        {isCourtDelay ? "APPROVE DELAY" : "APPROVE"}
+                        {isCourtDelay ? "APPROVE DELAY" : isCoachRequest ? "APPROVE REQUEST" : "APPROVE"}
 
                       </button>
 
