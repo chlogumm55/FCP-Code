@@ -2,6 +2,8 @@
 
 import type {
   AIRecommendation,
+  CoachRequestCheck,
+  CoachRequestRecommendation,
   CourtConflictCheck,
   CourtDelayRecommendation,
   AvailabilityRecord,
@@ -352,6 +354,85 @@ function planCourtDelay(
     explanation, evidence, warnings, confidence, status, stopReason, draftMessage };
 }
 
+// COACH REQUEST PLANNING — advisory only; never changes availability.
+function planCoachRequest(
+  parsed: ParsedUpdate, games: GameInfo[], referees: Referee[],
+  base: AIRecommendation
+): AIRecommendation {
+  const request = parsed.coachRequest;
+  const game = findGame(games, parsed.gameId);
+  const checks: CoachRequestCheck[] = [];
+  const eligibilityChecks: RefereeEligibility[] = [];
+  const add = (type: CoachRequestCheck["type"], status: CoachRequestCheck["status"], description: string, refereeId: string | null = null) => {
+    checks.push({ type, status, description, refereeId });
+  };
+  const concerns = new Set(request?.fairnessConcerns ?? []);
+  const text = parsed.originalMessage;
+  if (/\b(?:favor(?:s|ed|itism)?|biased|give us an advantage)\b/i.test(text)) concerns.add("favoritism");
+  if (/\b(?:female|male|women|woman|men|man|race|racial|ethnicity|religion|gender|nationality|disabled|disability)\b/i.test(text)) concerns.add("discrimination");
+  if (/\b(?:ignore|bypass|waive|override|regardless of|even though)\b/i.test(text)) concerns.add("unsupported_criteria");
+  if (parsed.missingInformation.length) add("missing_information", "blocking", parsed.missingInformation.join("; "));
+  if (!request) add("missing_information", "blocking", "Structured coach request cannot be verified.");
+  if (!game) add("game_verification", "blocking", "Game cannot be verified.");
+  else {
+    add("game_verification", "passed", `Game ${game.id} found in supplied records.`);
+    if (game.assignedRefereeId !== null || referees.some(r => r.assignedGameIds.includes(game.id)))
+      add("existing_assignment", "blocking", "Existing referee assignment requires manual review.");
+    if (parsed.court !== null && parsed.court !== game.court)
+      add("game_verification", "blocking", "Game and court information conflict.");
+  }
+  if (parsed.refereeNames.length) add("missing_information", "blocking", "Mixed availability report requires separate review.");
+  for (const concern of concerns) {
+    if (concern === "personal_preference") add("fairness", "warning", "Named preference is not a league requirement; coordinator must review fairness.");
+    else add(concern === "discrimination" ? "discrimination" : concern === "favoritism" ? "favoritism" : concern === "unverified_experience" ? "experience_verification" : "league_policy", "blocking", `Potential concern requires review: ${concern.replace(/_/g, " ")}.`);
+  }
+  let selected: Referee | null = null;
+  if (request && game) {
+    const level = request.requestedCertificationLevel;
+    const name = request.requestedRefereeName;
+    if (request.requestType !== "certification_preference" && request.requestType !== "specific_referee")
+      add("unsupported_request", "blocking", "This request type requires manual review; only certification and named referee preferences are supported.");
+    if (request.requestedCourt !== null || request.requestedTime !== null)
+      add("unsupported_request", "blocking", "Court or time changes require separate review.");
+    if (request.requestType === "certification_preference" && (level === null || name !== null))
+      add("missing_information", "blocking", "A single explicit certification preference is required.");
+    if (request.requestType === "specific_referee") {
+      if (!name || referees.filter(r => normalizeName(r.name) === normalizeName(name)).length !== 1)
+        add("referee_verification", "blocking", "Requested referee cannot be uniquely verified.");
+      add("fairness", "warning", "Coordinator must independently review the named preference and its justification.");
+    }
+    if (level !== null && level < game.minimumCertificationLevel)
+      add("minimum_certification", "blocking", "Requested level is below the mandatory league minimum.");
+    for (const referee of referees) {
+      const problems = checkReferee(referee, game);
+      if (games.some(g => g.id !== game.id && g.assignedRefereeId === referee.id)) problems.push("Another recorded assignment requires conflict review.");
+      if (level !== null && (referee.certificationLevel === null || referee.certificationLevel < level)) problems.push("Does not meet requested certification preference.");
+      if (name && normalizeName(referee.name) !== normalizeName(name)) problems.push("Not the specifically requested referee (preference only).");
+      eligibilityChecks.push({ refereeId: referee.id, refereeName: referee.name, eligible: problems.length === 0, reasons: problems.length ? problems : ["Meets recorded eligibility and requested criteria."] });
+    }
+    const candidates = referees.filter(r => eligibilityChecks.some(c => c.refereeId === r.id && c.eligible)).sort((a,b) => (b.certificationLevel ?? 0) - (a.certificationLevel ?? 0) || a.id.localeCompare(b.id));
+    if (!candidates.length) add("availability", "blocking", "No referee meets all recorded eligibility and requested criteria.");
+    if (!checks.some(c => c.status === "blocking") && candidates.length) {
+      selected = candidates[0];
+      add("minimum_certification", "passed", "Candidate meets mandatory certification and recorded availability checks.", selected.id);
+    }
+  }
+  const status = selected ? "proposed" : "halted";
+  const confidence = selected ? "medium" : "low";
+  const stopReason = selected ? null : checks.filter(c => c.status === "blocking").map(c => c.description).join(" ") || "Coach request requires manual review.";
+  const explanation = selected ? `${selected.name} meets the recorded eligibility and requested criteria. Coach preferences are advisory; verify the original request and fairness before approval.` : stopReason!;
+  const evidence = checks.filter(c => c.status === "passed").map(c => c.description);
+  const warnings = [...checks.filter(c => c.status !== "passed").map(c => c.description), "Coach preferences do not override league requirements. Human review is required."];
+  const draftMessage = selected ? `Proposed referee for Game ${game!.id}: ${selected.name}. Awaiting coordinator review and approval.` : null;
+  const proposedCoachRequest: CoachRequestRecommendation | null = request ? {
+    gameId: game?.id ?? null, request, minimumCertificationLevel: game?.minimumCertificationLevel ?? null,
+    requestedCertificationLevel: request.requestedCertificationLevel, proposedReferee: selected,
+    eligibilityChecks, requestChecks: checks, fairnessConcerns: [...concerns], explanation, evidence, warnings,
+    confidence, status, requiresApproval: true, requiresHumanReview: true, stopReason, draftMessage
+  } : null;
+  return { ...base, proposedReferee: selected, proposedCoachRequest, eligibilityChecks, explanation, evidence, warnings, confidence, status, stopReason, draftMessage };
+}
+
 export function createRecommendation(
   parsed: ParsedUpdate,
   games: GameInfo[],
@@ -411,6 +492,10 @@ export function createRecommendation(
     allUnavailableReferees:
       previouslyUnavailableReferees
   };
+
+  if (parsed.type === "coach_request") {
+    return planCoachRequest(parsed, games, referees, base);
+  }
 
   // ========================================
   // CHECK MISSING INFORMATION
